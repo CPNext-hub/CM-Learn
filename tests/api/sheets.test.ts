@@ -71,15 +71,18 @@ describe("GET /api/v1/sheets", () => {
   });
 
   test("sort popular และแบ่งหน้าตาม page/pageSize", async () => {
-    await addSheet("Most viewed", "published", { viewCount: 20 });
-    await addSheet("Second viewed", "published", { viewCount: 10 });
-    await addSheet("Least viewed", "published", { viewCount: 1 });
+    const uniqueSearch = "FE2 popular pagination case";
+    await addSheet(`${uniqueSearch} Most viewed`, "published", { viewCount: 20 });
+    await addSheet(`${uniqueSearch} Second viewed`, "published", { viewCount: 10 });
+    await addSheet(`${uniqueSearch} Least viewed`, "published", { viewCount: 1 });
 
-    const res = await listSheets(request("/api/v1/sheets?sort=popular&page=2&pageSize=1"));
+    const res = await listSheets(
+      request(`/api/v1/sheets?q=${encodeURIComponent(uniqueSearch)}&sort=popular&page=2&pageSize=1`),
+    );
     const body = await json(res);
 
     expect(body.data).toHaveLength(1);
-    expect(body.data[0].title).toBe("Second viewed");
+    expect(body.data[0].title).toBe(`${uniqueSearch} Second viewed`);
     expect(body.pagination).toMatchObject({ page: 2, pageSize: 1, total: 3, totalPages: 3 });
   });
 });
@@ -115,6 +118,18 @@ describe("POST /api/v1/sheets", () => {
     );
     expect(res.status).toBe(400);
     expect((await json(res)).error.details.file).toBe("กรุณาเลือกไฟล์");
+  });
+
+  test("ไม่รับ status hidden ตอนสร้างชีท → 400", async () => {
+    const res = await createSheet(
+      request("/api/v1/sheets", {
+        method: "POST",
+        form: sheetForm({ title: "Hidden is not allowed on create", status: "hidden", file: pdfFile() }),
+        cookie: alice.cookie,
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe("VALIDATION_ERROR");
   });
 
   test("บันทึกร่างโดยไม่แนบไฟล์ได้ → 201", async () => {
@@ -170,7 +185,7 @@ describe("POST /api/v1/sheets", () => {
         cookie: alice.cookie,
         headers: {
           "Content-Type": "multipart/form-data; boundary=unused",
-          "Content-Length": String(51 * 1024 * 1024),
+          "Content-Length": String(storage.MAX_UPLOAD_BYTES + 1024 * 1024 + 1),
         },
       }),
     );
@@ -180,6 +195,7 @@ describe("POST /api/v1/sheets", () => {
 
   test("transaction ล้มเหลวหลังบันทึกไฟล์ → คืน 500 และลบไฟล์ที่เพิ่งบันทึก", async () => {
     const transaction = vi.spyOn(testDb(), "transaction").mockRejectedValueOnce(new Error("simulated DB failure"));
+    const saveSpy = vi.spyOn(storage, "saveFile");
     const deleteSpy = vi.spyOn(storage, "deleteFile");
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await createSheet(
@@ -195,5 +211,12 @@ describe("POST /api/v1/sheets", () => {
     expect(res.status).toBe(500);
     expect((await json(res)).error.code).toBe("INTERNAL_ERROR");
     expect(consoleSpy).toHaveBeenCalled();
+
+    const savedKey = await saveSpy.mock.results[0].value;
+    const sheetId = savedKey.split("/")[1];
+    expect(savedKey).toMatch(/^sheets\/[0-9a-f-]+\/[0-9a-f-]+\.pdf$/);
+    expect(deleteSpy).toHaveBeenCalledWith(savedKey);
+    await expect(storage.openFile(savedKey)).resolves.toBeNull();
+    expect(await testDb().select().from(sheets).where(eq(sheets.id, sheetId))).toHaveLength(0);
   });
 });
