@@ -84,6 +84,16 @@ test("validateUpload → avatar rules ไม่รับ PDF", async () => {
   expect(storage.AVATAR_MAX_BYTES).toBe(2 * 1024 * 1024);
 });
 
+test("validateUpload → avatar rules ไม่รับ GIF แม้ชีทจะรับ GIF ได้", async () => {
+  await expect(storage.validateUpload(file(gifBytes(), "avatar.gif"), storage.AVATAR_RULES))
+    .rejects.toMatchObject({ code: "UNSUPPORTED_FILE_TYPE" });
+});
+
+test("validateUpload → ปฏิเสธ RIFF/WAVE ที่ไม่ใช่ WEBP", async () => {
+  const riffWave = new TextEncoder().encode("RIFF\x1a\x00\x00\x00WAVE");
+  await expect(validate(riffWave)).rejects.toMatchObject({ code: "UNSUPPORTED_FILE_TYPE" });
+});
+
 test("kindForMime และ kindForExt → หา type ที่รู้จักและคืน undefined เมื่อไม่รู้จัก", () => {
   expect(storage.kindForMime("application/pdf")?.ext).toBe(".pdf");
   expect(storage.kindForMime("unknown/type")).toBeUndefined();
