@@ -1,5 +1,7 @@
-import { eq } from "drizzle-orm";
-import { beforeAll, expect, test } from "vitest";
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+import { eq, sql } from "drizzle-orm";
+import { beforeAll, expect, test, vi } from "vitest";
 import { GET as getPublicAvatar } from "@/app/api/v1/users/[id]/avatar/route";
 import { POST as uploadAvatar } from "@/app/api/v1/users/me/avatar/route";
 import { user } from "@/db/schema";
@@ -84,6 +86,38 @@ test("replacing avatar removes the old stored file and changes the public URL", 
   expect(secondData.image).not.toBe(firstData.image);
   expect(oldKey).not.toBeNull();
   await expect(openFile(oldKey!)).resolves.toBeNull();
+});
+
+// Lines 27–28: the file is saved before the profile update; if the update fails, the new file must be removed.
+// A temporary trigger makes Postgres reject the update for this one user — a real DB error, no mock.
+test("POST /users/me/avatar removes the newly saved file when the profile update fails", async () => {
+  const carol = await signUpUser({ name: "FE2 Day 3 avatar rollback" });
+  const avatarDir = path.join(path.resolve(process.env.UPLOAD_DIR!), "avatars", carol.id);
+  const filesInDir = () => readdir(avatarDir).catch(() => [] as string[]);
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await testDb().execute(sql.raw(`
+    create function reject_avatar_update() returns trigger language plpgsql as $$
+    begin raise exception 'simulated avatar update failure'; end $$;
+    create trigger reject_avatar_update before update of image on "user"
+      for each row when (new.id = '${carol.id}') execute function reject_avatar_update();
+  `));
+  try {
+    const form = new FormData();
+    form.append("file", pngFile());
+    const res = await uploadAvatar(request("/api/v1/users/me/avatar", { method: "POST", form, cookie: carol.cookie }));
+
+    expect(res.status).toBe(500);
+    expect((await json(res)).error.code).toBe("INTERNAL_ERROR");
+    expect(log).toHaveBeenCalledOnce();
+  } finally {
+    await testDb().execute(sql.raw(`drop trigger reject_avatar_update on "user"; drop function reject_avatar_update();`));
+    log.mockRestore();
+  }
+
+  const [row] = await testDb().select({ image: user.image }).from(user).where(eq(user.id, carol.id));
+  expect(row.image).toBeNull();
+  expect(await filesInDir()).toEqual([]);
 });
 
 test("public avatar route rejects malformed user IDs", async () => {
