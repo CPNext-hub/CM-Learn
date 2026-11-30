@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import {
     POST as postInteraction,
 } from "@/app/api/v1/[[...path]]/route";
@@ -168,5 +168,33 @@ describe("Reports API", () => {
             details: null,
             status: "open",
         });
+    });
+
+    // Line 193: a DB error that is NOT a duplicate (23505) must surface as 500, not 409.
+    // Postgres rejects the NUL character in text (code 22021), so no mock is needed.
+    test("POST /sheets/:id/reports with a non-duplicate DB error returns 500 and saves nothing", async () => {
+        const carol = await signUpUser({ name: "Carol Reports" });
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+        try {
+            const res = await postInteraction(
+                request(`/api/v1/sheets/${publishedSheetId}/reports`, {
+                    method: "POST",
+                    cookie: carol.cookie,
+                    json: { reason: "spam", details: "a\u0000b" },
+                }),
+                params({ path: ["sheets", publishedSheetId, "reports"] }),
+            );
+
+            expect(res.status).toBe(500);
+            expect((await json(res)).error).toEqual({ code: "INTERNAL_ERROR", message: "Internal server error." });
+            expect(log).toHaveBeenCalledOnce();
+            expect((log.mock.calls[0][1] as { code?: string }).code).toBe("22021");
+        } finally {
+            log.mockRestore();
+        }
+
+        const rows = await testDb().select().from(reports).where(eq(reports.reporterId, carol.id));
+        expect(rows).toHaveLength(0);
     });
 });
