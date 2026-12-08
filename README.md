@@ -96,6 +96,25 @@ Migration `0001_core_schema` อัปเกรดฐานข้อมูลท
 
 Dockerfile มีไว้รัน Next.js แบบ standalone ใน Node container สำหรับ local/CI หรือ hosting ที่รองรับ container; การ deploy ไป Cloudflare ใช้คำสั่ง `cf:preview`/`cf:deploy` แทน Docker image
 
+### รันทั้งระบบด้วย Docker Compose
+
+1. คัดลอก `.env.example` เป็น `.env` แล้วตั้งค่า `BETTER_AUTH_SECRET` (และ `POSTGRES_PASSWORD` หากใช้ใน production) รวมถึง OAuth credentials ตามต้องการ
+2. สร้าง image และเปิดทั้ง PostgreSQL, Drizzle migration และแอป Next.js:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   - `db` (PostgreSQL 17) จะเริ่มและรอจนพร้อมใช้งาน
+   - `migrate` (`scripts/migrate.mjs`) จะรัน Drizzle migration ใน `src/db/migrations/` ให้อัตโนมัติก่อนเปิดเว็บ
+   - `app` จะเปิดที่ `http://localhost:3000` (หรือ `APP_PORT`) พร้อม healthcheck ที่ `GET /api/health`
+   - ข้อมูลฐานข้อมูลเก็บใน volume `postgres_data` และไฟล์อัปโหลดเก็บใน volume `uploads_data` (`/app/uploads`)
+3. คำสั่งที่ใช้บ่อย:
+   - ดูสถานะและ log: `docker compose ps` และ `docker compose logs -f app`
+   - ปิดระบบ (เก็บข้อมูล DB และไฟล์อัปโหลดไว้): `docker compose down`
+   - ปิดระบบและลบ volume ทั้งหมด: `docker compose down -v`
+   - สำหรับพัฒนาแบบ `npm run dev` บนเครื่อง สามารถเปิดเฉพาะฐานข้อมูลด้วย `docker compose up -d db` ได้เหมือนเดิม
+
 ## GitHub
 
 แนะนำ branch protection สำหรับ `main`, pull request review, และ GitHub Actions ที่รัน `npm ci`, `npm run typecheck`, `npm run lint` และ `npm run build` เมื่อทีมพร้อมเพิ่ม workflow และกำหนด secrets แล้ว
